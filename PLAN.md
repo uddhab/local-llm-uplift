@@ -310,7 +310,7 @@ Optimized (index mode, 5 skills + 3 tools):
 
 ---
 
-## Phase 7: Shell Command Safety (Steps 34-38)
+## Phase 7: Shell Command Safety (Steps 34-38) ✅ COMPLETE (commit d61f250)
 
 ### Context
 
@@ -394,3 +394,60 @@ The whitelist is persistent (saved to disk) so approvals survive across sessions
 **Why not argument-level policies:** Argument patterns (e.g., "allow `rm` but only with `-i`") add significant complexity for marginal safety gain. The model can always construct equivalent commands through other means. Basename-level is the right tradeoff for a local tool.
 
 **Persistence format:** YAML over JSON because it supports comments (the user may hand-edit the whitelist). The file is human-readable and diffable.
+
+---
+
+## Phase 8: Multimodal & MCP Integration (Steps 39-43)
+
+### Context
+
+Two independent capability expansions added as unstaged working-tree changes:
+
+1. **`view_image` tool** — model can read image files; runtime wraps the base64 payload into a multimodal `user` message so LMStudio receives it correctly.
+2. **MCP server support** — `--mcp` CLI flag passes LMStudio plugin/integration references through `extra_body.integrations`, giving the model access to external tool servers without defining local Python tools.
+
+Both are already implemented but need cleanup fixes before committing.
+
+### Step 39 — `fix: clean up code issues before committing Phase 8`
+
+Four issues to resolve in one cleanup commit before the feature commits land:
+
+- **`config.py`**: Remove commented-out duplicate `lmstudio_model` field (lines 27-31)
+- **`tools/shell.py`**: Remove redundant `shlex.split` normalization from `handler()` — normalization already happens in `runtime.py:_dispatch` before the policy check; restore type hint to `list[str]`
+- **`cli.py`**: Extract `mcp_servers = getattr(args, "mcp_servers", None)` once before the `ChatSession` constructor and reuse the variable in both the constructor call and the print statement (currently extracted twice)
+- **`client.py`**: Move `import json` to top-level; collapse duplicate `else` / `except json.JSONDecodeError` branches in MCP parsing (both produce identical output)
+- **Verify:** `python cli.py chat --no-skills` works, `python cli.py tools list` shows all tools
+
+### Step 40 — `feat: add view_image tool`
+- Add `tools/view_image.py`
+- Reads image file, base64-encodes it, returns a `__image_response__` sentinel dict
+- Modify `src/local_skills/runtime.py`: detect `__image_response__` in `_dispatch` result, send tool ack + multimodal `user` message so LMStudio sees the image inline
+- Change `_dispatch` return type to `Any` (can return `str` or `dict`)
+- **Verify:** chat "look at this image: /path/to/img.png" → model describes image content
+
+### Step 41 — `feat: add MCP server support`
+- Modify `src/local_skills/client.py`: add `mcp_servers: list[str] | None` param to `chat()`, serialize as `extra_body={"integrations": [...]}` for LMStudio MCP plugin API
+- Modify `src/local_skills/runtime.py`: add `mcp_servers` to `ChatSession.__init__`, pass through to every `client.chat()` call
+- Modify `cli.py`: add `--mcp` flag (`action="append"`, `dest="mcp_servers"`), wire to `ChatSession`, print loaded servers on start
+- **Verify:** `python cli.py chat --mcp playwright` starts session with MCP server declared
+
+### Step 42 — `feat: auto-activate standalone tools in deferred mode`
+- Modify `src/local_skills/runtime.py` `ChatSession.__init__`
+- In `index` (deferred) mode, tools not claimed by any skill are immediately added to `_activated_tools` so they get full schemas from turn 1
+- This avoids requiring the model to call `get_tool_schema` for tools like `calculator` that have no skill
+- **Verify:** in index mode, `calculator` is available without loading any skill
+
+### Step 43 — `docs: update README for view_image and MCP`
+- Add `view_image` to tool list in README
+- Document `--mcp` flag in CLI section
+- **Verify:** README accurately reflects current feature set
+
+---
+
+### Design Notes for Phase 8
+
+**Why `__image_response__` sentinel:** The tool dispatch system returns strings, but images need a multimodal message structure. A sentinel dict bridges this without changing the `handler` return type contract for all other tools.
+
+**Why `extra_body` for MCP:** LMStudio extends the OpenAI API with `extra_body.integrations` for MCP/plugin servers. Using `extra_body` keeps the openai client code clean and avoids vendor lock-in at the library level.
+
+**Why auto-activate standalone tools (Step 42):** In deferred mode, tools without a skill are invisible to the model unless it calls `get_tool_schema`. Small models may not think to do this. Auto-activating them at session start costs tokens upfront but ensures reliable tool availability — a reasonable default for simple standalone tools like `calculator`.
