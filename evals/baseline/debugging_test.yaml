@@ -1,0 +1,27 @@
+- id: debug_keyerror
+  description: Diagnose a KeyError traceback
+  prompt: |
+    I'm getting this error in my Python code:
+
+    Traceback (most recent call last):
+      File "app.py", line 12, in process
+        result = data["user"]["name"]
+    KeyError: 'name'
+
+    What is the likely cause and how do I fix it?
+  expected_keywords:
+    - "KeyError"
+    - "dict"
+
+- id: debug_typeerror
+  description: Diagnose a TypeError
+  prompt: |
+    My Python script crashes with:
+
+    TypeError: unsupported operand type(s) for +: 'int' and 'str'
+
+    What does this mean and how do I fix it?
+  expected_keywords:
+    - "int"
+    - "str"
+    - "convert"

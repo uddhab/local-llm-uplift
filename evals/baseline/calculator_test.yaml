@@ -1,0 +1,17 @@
+- id: calc_basic_arithmetic
+  description: Basic arithmetic expression
+  prompt: "What is 234 * 567?"
+  expected_keywords:
+    - "132678"
+
+- id: calc_order_of_operations
+  description: Order of operations test
+  prompt: "Calculate 2 + 3 * 4 - 1"
+  expected_keywords:
+    - "13"
+
+- id: calc_power
+  description: Exponentiation
+  prompt: "What is 2 to the power of 10?"
+  expected_keywords:
+    - "1024"
