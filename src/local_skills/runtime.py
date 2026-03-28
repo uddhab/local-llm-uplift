@@ -69,6 +69,7 @@ class ChatSession:
         shell_policy: ShellPolicy | None = None,
         shell_policy_mode: ShellPolicyMode = "prompt",
         shell_whitelist_path: Path | None = None,
+        mcp_servers: list[str] | None = None,
     ):
         self.client = client or LMStudioClient()
         self.tool_registry = tool_registry
@@ -78,6 +79,7 @@ class ChatSession:
         self.shell_policy = shell_policy
         self.shell_policy_mode = shell_policy_mode
         self.shell_whitelist_path = shell_whitelist_path
+        self.mcp_servers = mcp_servers
         self.messages: list[dict[str, Any]] = []
         self._builtin_handlers: dict[str, Callable[..., str]] = {}
         self._builtin_tools: list[dict[str, Any]] = []
@@ -101,6 +103,12 @@ class ChatSession:
                     tools_map = {t.name: t for t in tool_registry.list_tools()}
                     self._builtin_tools.append(GET_TOOL_SCHEMA_DEFINITION)
                     self._builtin_handlers["get_tool_schema"] = make_get_tool_schema_handler(tools_map)
+                    
+                    # Auto-activate standalone tools so they get full schemas immediately
+                    skill_tools = {t for s in skills for t in s.tools}
+                    for t in tools_map:
+                        if t not in skill_tools:
+                            self._activated_tools.add(t)
         else:
             prompt = system_prompt
 
@@ -150,7 +158,11 @@ class ChatSession:
         for _ in range(self.max_tool_rounds):
             # Rebuild tools each round (activated set may change mid-turn)
             tools = self._get_tools()
-            response = self.client.chat(self.messages, tools=tools)
+            response = self.client.chat(
+                self.messages, 
+                tools=tools, 
+                mcp_servers=self.mcp_servers
+            )
             message = response.choices[0].message
 
             # No tool calls — we have a final text response
@@ -169,11 +181,26 @@ class ChatSession:
                 name = tc.function.name
                 print(f"[tool] {name}({tc.function.arguments})", file=sys.stderr)
                 result = self._dispatch(tc.id, name, tc.function.arguments)
-                self.messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": result,
-                })
+                
+                if isinstance(result, dict) and result.get("__image_response__"):
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": f"Image loaded: {result.get('path')}. See subsequent user message.",
+                    })
+                    self.messages.append({
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": f"Here is the image from {result.get('path')}:"},
+                            {"type": "image_url", "image_url": {"url": result["image_url"]}}
+                        ]
+                    })
+                else:
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": str(result),
+                    })
 
         # Exceeded max rounds — ask for a plain response
         self.messages.append({
@@ -228,7 +255,7 @@ class ChatSession:
             console.print(f"  [green]Added '{basename}' to whitelist[/green]")
         return None  # Allow (once or always)
 
-    def _dispatch(self, call_id: str, name: str, arguments_json: str) -> str:
+    def _dispatch(self, call_id: str, name: str, arguments_json: str) -> Any:
         # Check built-in handlers first
         handler = self._builtin_handlers.get(name)
         if handler is None:
