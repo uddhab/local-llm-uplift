@@ -5,7 +5,12 @@ from typing import Any, Callable, Literal
 from rich.console import Console
 from rich.markdown import Markdown
 
-from .builtins import LOAD_SKILL_DEFINITION, make_load_skill_handler
+from .builtins import (
+    GET_TOOL_SCHEMA_DEFINITION,
+    LOAD_SKILL_DEFINITION,
+    make_get_tool_schema_handler,
+    make_load_skill_handler,
+)
 from .client import LMStudioClient
 from .models import Skill
 from .registry import ToolRegistry
@@ -51,32 +56,51 @@ class ChatSession:
         self.messages: list[dict[str, Any]] = []
         self._builtin_handlers: dict[str, Callable[..., str]] = {}
         self._builtin_tools: list[dict[str, Any]] = []
+        self._deferred = skill_injection == "index"
+        self._activated_tools: set[str] = set()
 
         # Build system prompt from skills if provided, else use explicit prompt
         if skills:
             prompt = build_system_prompt(skills, mode=skill_injection)
-            # In index mode, register load_skill as a built-in tool
             if skill_injection == "index":
                 skills_map = {s.name: s for s in skills}
                 self._builtin_tools.append(LOAD_SKILL_DEFINITION)
-                self._builtin_handlers["load_skill"] = make_load_skill_handler(skills_map)
+                self._builtin_handlers["load_skill"] = make_load_skill_handler(
+                    skills_map,
+                    on_load=self._on_skill_loaded,
+                )
+                # Register get_tool_schema if we have a tool registry
+                if tool_registry:
+                    tools_map = {t.name: t for t in tool_registry.list_tools()}
+                    self._builtin_tools.append(GET_TOOL_SCHEMA_DEFINITION)
+                    self._builtin_handlers["get_tool_schema"] = make_get_tool_schema_handler(tools_map)
         else:
             prompt = system_prompt
 
         if prompt:
             self.messages.append({"role": "system", "content": prompt})
 
+    def _on_skill_loaded(self, skill: Skill) -> None:
+        """Callback when a skill is loaded — activate its declared tools."""
+        for tool_name in skill.tools:
+            self._activated_tools.add(tool_name)
+        print(f"[skill] loaded {skill.name}, activated tools: {skill.tools}", file=sys.stderr)
+
     def _get_tools(self) -> list[dict[str, Any]] | None:
         tools = list(self._builtin_tools)
         if self.tool_registry:
-            tools.extend(self.tool_registry.get_openai_tools())
+            if self._deferred:
+                tools.extend(self.tool_registry.get_openai_tools_for_names(self._activated_tools))
+            else:
+                tools.extend(self.tool_registry.get_openai_tools())
         return tools or None
 
     def send(self, user_input: str) -> str:
         self.messages.append({"role": "user", "content": user_input})
-        tools = self._get_tools()
 
         for _ in range(self.max_tool_rounds):
+            # Rebuild tools each round (activated set may change mid-turn)
+            tools = self._get_tools()
             response = self.client.chat(self.messages, tools=tools)
             message = response.choices[0].message
 

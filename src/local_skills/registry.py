@@ -69,6 +69,44 @@ class ToolRegistry:
             for t in self._tools.values()
         ]
 
+    def get_openai_tools_deferred(self) -> list[dict[str, Any]]:
+        """Return tool schemas with only name+description (no parameters)."""
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+            for t in self._tools.values()
+        ]
+
+    def get_openai_tools_for_names(self, names: set[str]) -> list[dict[str, Any]]:
+        """Return full schemas only for named tools, deferred schemas for the rest."""
+        result = []
+        for t in self._tools.values():
+            if t.name in names:
+                result.append({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    },
+                })
+            else:
+                result.append({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                })
+        return result
+
 
 class SkillRegistry:
     def __init__(self, skills_dir: Path):
