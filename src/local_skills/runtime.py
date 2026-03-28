@@ -1,11 +1,15 @@
+import json
+import sys
 from typing import Any
 
 from rich.console import Console
 from rich.markdown import Markdown
 
 from .client import LMStudioClient
+from .registry import ToolRegistry
 
 console = Console()
+MAX_TOOL_ROUNDS = 10
 
 
 class ChatSession:
@@ -13,18 +17,68 @@ class ChatSession:
         self,
         client: LMStudioClient | None = None,
         system_prompt: str | None = None,
+        tool_registry: ToolRegistry | None = None,
+        max_tool_rounds: int = MAX_TOOL_ROUNDS,
     ):
         self.client = client or LMStudioClient()
+        self.tool_registry = tool_registry
+        self.max_tool_rounds = max_tool_rounds
         self.messages: list[dict[str, Any]] = []
         if system_prompt:
             self.messages.append({"role": "system", "content": system_prompt})
 
     def send(self, user_input: str) -> str:
         self.messages.append({"role": "user", "content": user_input})
+        tools = self.tool_registry.get_openai_tools() if self.tool_registry else None
+
+        for _ in range(self.max_tool_rounds):
+            response = self.client.chat(self.messages, tools=tools)
+            message = response.choices[0].message
+
+            # No tool calls — we have a final text response
+            if not message.tool_calls:
+                content = message.content or ""
+                self.messages.append({"role": "assistant", "content": content})
+                return content
+
+            # Append assistant message with tool calls
+            self.messages.append(message.model_dump(exclude_none=True))
+
+            # Dispatch each tool call
+            for tc in message.tool_calls:
+                name = tc.function.name
+                print(f"[tool] {name}({tc.function.arguments})", file=sys.stderr)
+                result = self._dispatch(tc.id, name, tc.function.arguments)
+                self.messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": result,
+                })
+
+        # Exceeded max rounds — ask for a plain response
+        self.messages.append({
+            "role": "user",
+            "content": "Please summarize what you found.",
+        })
         response = self.client.chat(self.messages)
         content = response.choices[0].message.content or ""
         self.messages.append({"role": "assistant", "content": content})
         return content
+
+    def _dispatch(self, call_id: str, name: str, arguments_json: str) -> str:
+        if self.tool_registry is None:
+            return "Error: no tool registry configured"
+        handler = self.tool_registry.get_handler(name)
+        if handler is None:
+            return f"Error: unknown tool '{name}'"
+        try:
+            args = json.loads(arguments_json)
+        except json.JSONDecodeError as e:
+            return f"Error: could not parse tool arguments: {e}"
+        try:
+            return handler(**args)
+        except Exception as e:
+            return f"Error: tool '{name}' raised {type(e).__name__}: {e}"
 
     def display(self, text: str) -> None:
         console.print(Markdown(text))

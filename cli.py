@@ -1,16 +1,22 @@
 import argparse
 import sys
+from pathlib import Path
 
 from local_skills.client import LMStudioClient
+from local_skills.config import Config
+from local_skills.registry import ToolRegistry
 from local_skills.runtime import ChatSession
 
 
 def cmd_chat(args: argparse.Namespace) -> None:
+    cfg = Config()
     client = LMStudioClient(
         base_url=args.url or None,
         model=args.model or None,
     )
-    session = ChatSession(client=client)
+    tool_registry = ToolRegistry(cfg.tools_dir)
+    tool_registry.discover()
+    session = ChatSession(client=client, tool_registry=tool_registry)
     session.run_interactive()
 
 
