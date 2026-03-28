@@ -171,3 +171,37 @@ Building a local LLM skills/tools system from scratch. Only `README.md` exists �
 - `src/local_skills/runtime.py` — conversation loop + tool dispatch (central module)
 - `src/local_skills/client.py` — LMStudio connection layer
 - `cli.py` — user-facing entry point wiring all layers
+
+---
+
+## Phase 5: Review Fixes (Steps 23-27)
+
+Issues identified during code review (see `REVIEW.md`). Each step is one fix, one commit.
+
+### Step 23 — `fix: resolve relative path defaults in config`
+- Modify `src/local_skills/config.py`
+- Resolve `skills_dir`, `tools_dir`, `evals_dir` relative to the project root (directory containing `pyproject.toml`) instead of cwd
+- **Verify:** run from a different directory and confirm registries still discover files
+
+### Step 24 — `fix: add warnings for silent registry failures`
+- Modify `src/local_skills/registry.py`
+- Print warning to stderr when `_load_tool()` skips a file (missing `TOOL_DEFINITION` or `handler`)
+- Print warning when `_load_skill()` skips a file (bad frontmatter)
+- **Verify:** create a malformed tool file, run `tools list`, see warning
+
+### Step 25 — `fix: correct redundant calculation in eval comparison`
+- Modify `src/local_skills/eval.py` line 124
+- Fix `total = matched + (len(r.matched_keywords) - matched)` to use the actual expected keyword count
+- Pass `expected_keywords` through to the display or store it on `EvalResult`
+- **Verify:** FAIL rows show `matched/expected` counts correctly
+
+### Step 26 — `fix: make eval _run_one public for CLI progress tracking`
+- Modify `src/local_skills/eval.py` — rename `_run_one` to `run_one`
+- Update `cli.py` line 154 to call `runner.run_one()`
+- **Verify:** `python cli.py eval` still works with progress bar
+
+### Step 27 — `fix: use word-boundary keyword matching in eval`
+- Modify `src/local_skills/eval.py` line 80
+- Strip commas/formatting from response before matching, or use regex word boundaries
+- Also strip commas from expected keywords check so `132,678` matches `132678`
+- **Verify:** `calc_basic_arithmetic` passes when model responds with `132,678`
