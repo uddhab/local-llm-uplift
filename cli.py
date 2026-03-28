@@ -62,6 +62,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
         tool_registry=tool_registry,
         skills=active_skills or None,
         skill_injection=inject,
+        show_budget=getattr(args, "show_budget", False),
     )
     if active_skills:
         console.print(f"[green]Skills loaded: {', '.join(s.name for s in active_skills)}[/green]")
@@ -183,6 +184,12 @@ def main() -> None:
         default="full",
         dest="inject_skills",
         help="Skill injection mode: index (name+desc only), full (all content), none",
+    )
+    chat_parser.add_argument(
+        "--show-budget",
+        action="store_true",
+        dest="show_budget",
+        help="Show token budget breakdown after each turn",
     )
     chat_parser.set_defaults(func=cmd_chat)
 

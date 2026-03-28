@@ -14,6 +14,7 @@ from .builtins import (
 from .client import LMStudioClient
 from .models import Skill
 from .registry import ToolRegistry
+from .tokens import estimate_messages_tokens, estimate_tools_tokens, format_budget
 
 console = Console()
 MAX_TOOL_ROUNDS = 10
@@ -49,10 +50,12 @@ class ChatSession:
         skills: list[Skill] | None = None,
         max_tool_rounds: int = MAX_TOOL_ROUNDS,
         skill_injection: SkillInjection = "full",
+        show_budget: bool = False,
     ):
         self.client = client or LMStudioClient()
         self.tool_registry = tool_registry
         self.max_tool_rounds = max_tool_rounds
+        self.show_budget = show_budget
         self.messages: list[dict[str, Any]] = []
         self._builtin_handlers: dict[str, Callable[..., str]] = {}
         self._builtin_tools: list[dict[str, Any]] = []
@@ -108,6 +111,8 @@ class ChatSession:
             if not message.tool_calls:
                 content = message.content or ""
                 self.messages.append({"role": "assistant", "content": content})
+                if self.show_budget:
+                    self._print_budget()
                 return content
 
             # Append assistant message with tool calls
@@ -151,6 +156,14 @@ class ChatSession:
             return handler(**args)
         except Exception as e:
             return f"Error: tool '{name}' raised {type(e).__name__}: {e}"
+
+    def _print_budget(self) -> None:
+        system_msgs = [m for m in self.messages if m.get("role") == "system"]
+        conv_msgs = [m for m in self.messages if m.get("role") != "system"]
+        system_tokens = estimate_messages_tokens(system_msgs)
+        conv_tokens = estimate_messages_tokens(conv_msgs)
+        tools_tokens = estimate_tools_tokens(self._get_tools())
+        print(format_budget(system_tokens, tools_tokens, conv_tokens), file=sys.stderr)
 
     def display(self, text: str) -> None:
         console.print(Markdown(text))
