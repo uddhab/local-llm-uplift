@@ -1,8 +1,9 @@
-import os
 from typing import Any
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletion
+
+from .config import Config
 
 
 class LMStudioClient:
@@ -11,12 +12,9 @@ class LMStudioClient:
         base_url: str | None = None,
         model: str | None = None,
     ):
-        self.base_url = base_url or os.environ.get(
-            "LMSTUDIO_URL", "http://localhost:1234/v1"
-        )
-        self.model = model or os.environ.get(
-            "LMSTUDIO_MODEL", "qwen3.5-9b"
-        )
+        cfg = Config()
+        self.base_url = base_url or cfg.lmstudio_url
+        self.model = model or cfg.lmstudio_model
         self._client = OpenAI(base_url=self.base_url, api_key="lm-studio")
 
     def chat(
