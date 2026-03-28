@@ -14,6 +14,7 @@ from .builtins import (
     make_load_skill_handler,
 )
 from .client import LMStudioClient
+from .mcp import MCPManager
 from .models import Skill
 from .registry import ToolRegistry
 from .shell_policy import PolicyDecision, ShellPolicy
@@ -69,7 +70,7 @@ class ChatSession:
         shell_policy: ShellPolicy | None = None,
         shell_policy_mode: ShellPolicyMode = "prompt",
         shell_whitelist_path: Path | None = None,
-        mcp_servers: list[str] | None = None,
+        mcp_manager: MCPManager | None = None,
     ):
         self.client = client or LMStudioClient()
         self.tool_registry = tool_registry
@@ -79,7 +80,7 @@ class ChatSession:
         self.shell_policy = shell_policy
         self.shell_policy_mode = shell_policy_mode
         self.shell_whitelist_path = shell_whitelist_path
-        self.mcp_servers = mcp_servers
+        self.mcp_manager = mcp_manager
         self.messages: list[dict[str, Any]] = []
         self._builtin_handlers: dict[str, Callable[..., str]] = {}
         self._builtin_tools: list[dict[str, Any]] = []
@@ -129,6 +130,8 @@ class ChatSession:
                 tools.extend(self.tool_registry.get_openai_tools_for_names(self._activated_tools))
             else:
                 tools.extend(self.tool_registry.get_openai_tools())
+        if self.mcp_manager:
+            tools.extend(self.mcp_manager.get_tools())
         return tools or None
 
     def _auto_activate_skills(self, user_input: str) -> None:
@@ -158,11 +161,7 @@ class ChatSession:
         for _ in range(self.max_tool_rounds):
             # Rebuild tools each round (activated set may change mid-turn)
             tools = self._get_tools()
-            response = self.client.chat(
-                self.messages, 
-                tools=tools, 
-                mcp_servers=self.mcp_servers
-            )
+            response = self.client.chat(self.messages, tools=tools)
             message = response.choices[0].message
 
             # No tool calls — we have a final text response
@@ -256,6 +255,18 @@ class ChatSession:
         return None  # Allow (once or always)
 
     def _dispatch(self, call_id: str, name: str, arguments_json: str) -> Any:
+        try:
+            args = json.loads(arguments_json)
+        except json.JSONDecodeError as e:
+            return f"Error: could not parse tool arguments: {e}"
+
+        # MCP tools (prefixed serverName__toolName)
+        if self.mcp_manager and self.mcp_manager.handles(name):
+            try:
+                return self.mcp_manager.call_tool(name, args)
+            except Exception as e:
+                return f"Error: MCP tool '{name}' raised {type(e).__name__}: {e}"
+
         # Check built-in handlers first
         handler = self._builtin_handlers.get(name)
         if handler is None:
@@ -264,10 +275,6 @@ class ChatSession:
             handler = self.tool_registry.get_handler(name)
         if handler is None:
             return f"Error: unknown tool '{name}'"
-        try:
-            args = json.loads(arguments_json)
-        except json.JSONDecodeError as e:
-            return f"Error: could not parse tool arguments: {e}"
 
         # Shell policy gate
         if name == "shell" and "command" in args:

@@ -7,6 +7,7 @@ from rich.table import Table
 
 from local_skills.client import LMStudioClient
 from local_skills.config import Config
+from local_skills.mcp import MCPManager
 from local_skills.eval import (
     ALL_MODES,
     EXTENDED_MODES,
@@ -67,7 +68,12 @@ def cmd_chat(args: argparse.Namespace) -> None:
         console.print("[yellow]⚠ Shell policy: all commands allowed without approval[/yellow]")
 
     inject: SkillInjection = getattr(args, "inject_skills", "full")
-    mcp_servers = getattr(args, "mcp_servers", None)
+    mcp_server_names: list[str] = getattr(args, "mcp_servers", None) or []
+
+    mcp_manager: MCPManager | None = None
+    if mcp_server_names:
+        mcp_manager = MCPManager.from_names(mcp_server_names)
+
     session = ChatSession(
         client=client,
         tool_registry=tool_registry,
@@ -78,13 +84,19 @@ def cmd_chat(args: argparse.Namespace) -> None:
         shell_policy=shell_policy,
         shell_policy_mode=shell_policy_mode,
         shell_whitelist_path=cfg.shell_whitelist_path,
-        mcp_servers=mcp_servers,
+        mcp_manager=mcp_manager,
     )
     if active_skills:
         console.print(f"[green]Skills loaded: {', '.join(s.name for s in active_skills)}[/green]")
-    if mcp_servers:
-        console.print(f"[cyan]MCP servers: {', '.join(mcp_servers)}[/cyan]")
-    session.run_interactive()
+    if mcp_manager:
+        total = sum(len(s.tools) for s in mcp_manager._servers)
+        names = [s.name for s in mcp_manager._servers]
+        console.print(f"[cyan]MCP servers: {', '.join(names)} ({total} tools)[/cyan]")
+    try:
+        session.run_interactive()
+    finally:
+        if mcp_manager:
+            mcp_manager.stop_all()
 
 
 def cmd_tools_list(args: argparse.Namespace) -> None:
