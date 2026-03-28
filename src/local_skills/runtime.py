@@ -51,25 +51,29 @@ class ChatSession:
         max_tool_rounds: int = MAX_TOOL_ROUNDS,
         skill_injection: SkillInjection = "full",
         show_budget: bool = False,
+        auto_activate: bool = False,
     ):
         self.client = client or LMStudioClient()
         self.tool_registry = tool_registry
         self.max_tool_rounds = max_tool_rounds
         self.show_budget = show_budget
+        self.auto_activate = auto_activate and skill_injection == "index"
         self.messages: list[dict[str, Any]] = []
         self._builtin_handlers: dict[str, Callable[..., str]] = {}
         self._builtin_tools: list[dict[str, Any]] = []
         self._deferred = skill_injection == "index"
         self._activated_tools: set[str] = set()
+        self._skills_map: dict[str, Skill] = {}
+        self._loaded_skills: set[str] = set()
 
         # Build system prompt from skills if provided, else use explicit prompt
         if skills:
             prompt = build_system_prompt(skills, mode=skill_injection)
+            self._skills_map = {s.name: s for s in skills}
             if skill_injection == "index":
-                skills_map = {s.name: s for s in skills}
                 self._builtin_tools.append(LOAD_SKILL_DEFINITION)
                 self._builtin_handlers["load_skill"] = make_load_skill_handler(
-                    skills_map,
+                    self._skills_map,
                     on_load=self._on_skill_loaded,
                 )
                 # Register get_tool_schema if we have a tool registry
@@ -85,6 +89,7 @@ class ChatSession:
 
     def _on_skill_loaded(self, skill: Skill) -> None:
         """Callback when a skill is loaded — activate its declared tools."""
+        self._loaded_skills.add(skill.name)
         for tool_name in skill.tools:
             self._activated_tools.add(tool_name)
         print(f"[skill] loaded {skill.name}, activated tools: {skill.tools}", file=sys.stderr)
@@ -98,7 +103,28 @@ class ChatSession:
                 tools.extend(self.tool_registry.get_openai_tools())
         return tools or None
 
+    def _auto_activate_skills(self, user_input: str) -> None:
+        """Auto-load skills whose description keywords match the user message."""
+        if not self.auto_activate or not self._skills_map:
+            return
+        input_words = set(user_input.lower().split())
+        for name, skill in self._skills_map.items():
+            if name in self._loaded_skills:
+                continue
+            desc_words = set(skill.description.lower().split())
+            if not desc_words:
+                continue
+            overlap = len(input_words & desc_words) / len(desc_words)
+            if overlap >= 0.5:
+                self._on_skill_loaded(skill)
+                # Inject skill content as system message
+                self.messages.append({
+                    "role": "system",
+                    "content": f"## Skill: {skill.name}\n\n{skill.content}",
+                })
+
     def send(self, user_input: str) -> str:
+        self._auto_activate_skills(user_input)
         self.messages.append({"role": "user", "content": user_input})
 
         for _ in range(self.max_tool_rounds):

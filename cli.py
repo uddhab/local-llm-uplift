@@ -63,6 +63,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
         skills=active_skills or None,
         skill_injection=inject,
         show_budget=getattr(args, "show_budget", False),
+        auto_activate=getattr(args, "auto_activate", False),
     )
     if active_skills:
         console.print(f"[green]Skills loaded: {', '.join(s.name for s in active_skills)}[/green]")
@@ -190,6 +191,12 @@ def main() -> None:
         action="store_true",
         dest="show_budget",
         help="Show token budget breakdown after each turn",
+    )
+    chat_parser.add_argument(
+        "--auto-activate",
+        action="store_true",
+        dest="auto_activate",
+        help="Auto-activate skills based on user message keywords (index mode only)",
     )
     chat_parser.set_defaults(func=cmd_chat)
 
