@@ -7,6 +7,8 @@ import yaml
 
 from .models import Skill, ToolDefinition
 
+_warn = lambda msg: print(f"[warn] {msg}", file=sys.stderr)
+
 
 class ToolRegistry:
     def __init__(self, tools_dir: Path):
@@ -24,6 +26,7 @@ class ToolRegistry:
         module_name = f"_tool_{path.stem}"
         spec = importlib.util.spec_from_file_location(module_name, path)
         if spec is None or spec.loader is None:
+            _warn(f"skipping {path.name}: could not create module spec")
             return
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
@@ -32,6 +35,12 @@ class ToolRegistry:
         definition: dict[str, Any] = getattr(module, "TOOL_DEFINITION", None)
         handler: Callable[..., str] = getattr(module, "handler", None)
         if definition is None or handler is None:
+            missing = []
+            if definition is None:
+                missing.append("TOOL_DEFINITION")
+            if handler is None:
+                missing.append("handler")
+            _warn(f"skipping {path.name}: missing {', '.join(missing)}")
             return
 
         tool = ToolDefinition(**definition)
@@ -75,10 +84,12 @@ class SkillRegistry:
     def _load_skill(self, path: Path) -> None:
         text = path.read_text()
         if not text.startswith("---"):
+            _warn(f"skipping {path}: missing YAML frontmatter (no leading ---)")
             return
         # Split on first two "---" delimiters
         parts = text.split("---", 2)
         if len(parts) < 3:
+            _warn(f"skipping {path}: incomplete YAML frontmatter (missing closing ---)")
             return
         frontmatter = yaml.safe_load(parts[1])
         body = parts[2].strip()
