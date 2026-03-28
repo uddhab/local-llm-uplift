@@ -6,10 +6,20 @@ from rich.console import Console
 from rich.markdown import Markdown
 
 from .client import LMStudioClient
+from .models import Skill
 from .registry import ToolRegistry
 
 console = Console()
 MAX_TOOL_ROUNDS = 10
+
+BASE_SYSTEM_PROMPT = "You are a helpful assistant."
+
+
+def build_system_prompt(skills: list[Skill]) -> str:
+    parts = [BASE_SYSTEM_PROMPT]
+    for skill in skills:
+        parts.append(f"\n## Skill: {skill.name}\n\n{skill.content}")
+    return "\n".join(parts)
 
 
 class ChatSession:
@@ -18,14 +28,22 @@ class ChatSession:
         client: LMStudioClient | None = None,
         system_prompt: str | None = None,
         tool_registry: ToolRegistry | None = None,
+        skills: list[Skill] | None = None,
         max_tool_rounds: int = MAX_TOOL_ROUNDS,
     ):
         self.client = client or LMStudioClient()
         self.tool_registry = tool_registry
         self.max_tool_rounds = max_tool_rounds
         self.messages: list[dict[str, Any]] = []
-        if system_prompt:
-            self.messages.append({"role": "system", "content": system_prompt})
+
+        # Build system prompt from skills if provided, else use explicit prompt
+        if skills:
+            prompt = build_system_prompt(skills)
+        else:
+            prompt = system_prompt
+
+        if prompt:
+            self.messages.append({"role": "system", "content": prompt})
 
     def send(self, user_input: str) -> str:
         self.messages.append({"role": "user", "content": user_input})
