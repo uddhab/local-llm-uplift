@@ -17,7 +17,7 @@ from local_skills.eval import (
     write_results,
 )
 from local_skills.registry import SkillRegistry, ToolRegistry
-from local_skills.runtime import ChatSession
+from local_skills.runtime import ChatSession, SkillInjection
 
 console = Console()
 
@@ -56,10 +56,12 @@ def cmd_chat(args: argparse.Namespace) -> None:
         if missing_tools:
             console.print(f"[yellow]Warning: skills reference missing tools: {', '.join(sorted(missing_tools))}[/yellow]")
 
+    inject: SkillInjection = getattr(args, "inject_skills", "full")
     session = ChatSession(
         client=client,
         tool_registry=tool_registry,
         skills=active_skills or None,
+        skill_injection=inject,
     )
     if active_skills:
         console.print(f"[green]Skills loaded: {', '.join(s.name for s in active_skills)}[/green]")
@@ -174,6 +176,13 @@ def main() -> None:
     chat_parser.add_argument("--skills", help="Comma-separated skill names to load")
     chat_parser.add_argument(
         "--no-skills", action="store_true", help="Disable all skills"
+    )
+    chat_parser.add_argument(
+        "--inject-skills",
+        choices=["index", "full", "none"],
+        default="full",
+        dest="inject_skills",
+        help="Skill injection mode: index (name+desc only), full (all content), none",
     )
     chat_parser.set_defaults(func=cmd_chat)
 

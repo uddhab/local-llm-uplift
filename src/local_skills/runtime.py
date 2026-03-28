@@ -1,6 +1,6 @@
 import json
 import sys
-from typing import Any
+from typing import Any, Literal
 
 from rich.console import Console
 from rich.markdown import Markdown
@@ -14,11 +14,23 @@ MAX_TOOL_ROUNDS = 10
 
 BASE_SYSTEM_PROMPT = "You are a helpful assistant."
 
+SkillInjection = Literal["index", "full", "none"]
 
-def build_system_prompt(skills: list[Skill]) -> str:
+
+def build_system_prompt(
+    skills: list[Skill],
+    mode: SkillInjection = "full",
+) -> str:
     parts = [BASE_SYSTEM_PROMPT]
-    for skill in skills:
-        parts.append(f"\n## Skill: {skill.name}\n\n{skill.content}")
+    if mode == "full":
+        for skill in skills:
+            parts.append(f"\n## Skill: {skill.name}\n\n{skill.content}")
+    elif mode == "index" and skills:
+        lines = ["\n## Available Skills"]
+        lines.append("Use the `load_skill` tool to activate a skill before using its approach.")
+        for skill in skills:
+            lines.append(f"- {skill.name}: {skill.description}")
+        parts.append("\n".join(lines))
     return "\n".join(parts)
 
 
@@ -30,6 +42,7 @@ class ChatSession:
         tool_registry: ToolRegistry | None = None,
         skills: list[Skill] | None = None,
         max_tool_rounds: int = MAX_TOOL_ROUNDS,
+        skill_injection: SkillInjection = "full",
     ):
         self.client = client or LMStudioClient()
         self.tool_registry = tool_registry
@@ -38,7 +51,7 @@ class ChatSession:
 
         # Build system prompt from skills if provided, else use explicit prompt
         if skills:
-            prompt = build_system_prompt(skills)
+            prompt = build_system_prompt(skills, mode=skill_injection)
         else:
             prompt = system_prompt
 
