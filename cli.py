@@ -10,10 +10,12 @@ from local_skills.client import LMStudioClient
 from local_skills.config import Config
 from local_skills.eval import (
     ALL_MODES,
+    EXTENDED_MODES,
     EvalMode,
     EvalRunner,
     load_eval_cases,
     print_comparison,
+    resolve_mode,
     write_results,
 )
 from local_skills.registry import SkillRegistry, ToolRegistry
@@ -106,14 +108,20 @@ def cmd_skills_list(args: argparse.Namespace) -> None:
 def cmd_eval(args: argparse.Namespace) -> None:
     cfg = Config()
 
-    # Parse modes
+    # Parse modes (supports aliases like eager_full → full)
     if args.modes:
-        raw_modes = [m.strip() for m in args.modes.split(",")]
-        invalid = [m for m in raw_modes if m not in ALL_MODES]
+        raw_names = [m.strip() for m in args.modes.split(",")]
+        modes: list[EvalMode] = []
+        invalid = []
+        for name in raw_names:
+            resolved = resolve_mode(name)
+            if resolved is None:
+                invalid.append(name)
+            else:
+                modes.append(resolved)
         if invalid:
-            console.print(f"[red]Invalid modes: {', '.join(invalid)}. Choose from: {', '.join(ALL_MODES)}[/red]")
+            console.print(f"[red]Invalid modes: {', '.join(invalid)}. Choose from: {', '.join(EXTENDED_MODES)}[/red]")
             sys.exit(1)
-        modes: list[EvalMode] = raw_modes  # type: ignore[assignment]
     else:
         modes = list(ALL_MODES)
 
@@ -218,7 +226,7 @@ def main() -> None:
     eval_parser.add_argument("--url", help="LMStudio base URL override")
     eval_parser.add_argument(
         "--modes",
-        help=f"Comma-separated modes to run (default: all). Options: {', '.join(ALL_MODES)}",
+        help=f"Comma-separated modes to run (default: {', '.join(ALL_MODES)}). Options: {', '.join(EXTENDED_MODES)}",
     )
     eval_parser.add_argument(
         "--cases",

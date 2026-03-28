@@ -16,8 +16,27 @@ from .runtime import ChatSession
 
 console = Console()
 
-EvalMode = Literal["bare", "context", "tools", "full"]
+EvalMode = Literal[
+    "bare", "context", "tools", "full",
+    "deferred_context", "deferred_tools", "deferred_full",
+]
 ALL_MODES: list[EvalMode] = ["bare", "context", "tools", "full"]
+DEFERRED_MODES: list[EvalMode] = ["deferred_context", "deferred_tools", "deferred_full"]
+EXTENDED_MODES: list[EvalMode] = ALL_MODES + DEFERRED_MODES
+
+# Aliases for backwards compat
+MODE_ALIASES: dict[str, EvalMode] = {
+    "eager_context": "context",
+    "eager_tools": "tools",
+    "eager_full": "full",
+}
+
+
+def resolve_mode(name: str) -> EvalMode | None:
+    """Resolve a mode name, supporting aliases."""
+    if name in EXTENDED_MODES:
+        return name  # type: ignore[return-value]
+    return MODE_ALIASES.get(name)
 
 
 def load_eval_cases(evals_dir: Path) -> list[EvalCase]:
@@ -64,13 +83,18 @@ class EvalRunner:
         mode: EvalMode,
         all_skills: list[Skill],
     ) -> EvalResult:
-        use_skills = mode in ("context", "full")
-        use_tools = mode in ("tools", "full")
+        is_deferred = mode.startswith("deferred_")
+        base_mode = mode.replace("deferred_", "") if is_deferred else mode
+
+        use_skills = base_mode in ("context", "full")
+        use_tools = base_mode in ("tools", "full")
 
         session = ChatSession(
             client=self.client,
             tool_registry=self.tool_registry if use_tools else None,
             skills=all_skills if use_skills else None,
+            skill_injection="index" if is_deferred else "full",
+            auto_activate=is_deferred,
         )
 
         start = time.monotonic()
