@@ -1,10 +1,11 @@
 import json
 import sys
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from rich.console import Console
 from rich.markdown import Markdown
 
+from .builtins import LOAD_SKILL_DEFINITION, make_load_skill_handler
 from .client import LMStudioClient
 from .models import Skill
 from .registry import ToolRegistry
@@ -48,19 +49,32 @@ class ChatSession:
         self.tool_registry = tool_registry
         self.max_tool_rounds = max_tool_rounds
         self.messages: list[dict[str, Any]] = []
+        self._builtin_handlers: dict[str, Callable[..., str]] = {}
+        self._builtin_tools: list[dict[str, Any]] = []
 
         # Build system prompt from skills if provided, else use explicit prompt
         if skills:
             prompt = build_system_prompt(skills, mode=skill_injection)
+            # In index mode, register load_skill as a built-in tool
+            if skill_injection == "index":
+                skills_map = {s.name: s for s in skills}
+                self._builtin_tools.append(LOAD_SKILL_DEFINITION)
+                self._builtin_handlers["load_skill"] = make_load_skill_handler(skills_map)
         else:
             prompt = system_prompt
 
         if prompt:
             self.messages.append({"role": "system", "content": prompt})
 
+    def _get_tools(self) -> list[dict[str, Any]] | None:
+        tools = list(self._builtin_tools)
+        if self.tool_registry:
+            tools.extend(self.tool_registry.get_openai_tools())
+        return tools or None
+
     def send(self, user_input: str) -> str:
         self.messages.append({"role": "user", "content": user_input})
-        tools = self.tool_registry.get_openai_tools() if self.tool_registry else None
+        tools = self._get_tools()
 
         for _ in range(self.max_tool_rounds):
             response = self.client.chat(self.messages, tools=tools)
@@ -97,9 +111,12 @@ class ChatSession:
         return content
 
     def _dispatch(self, call_id: str, name: str, arguments_json: str) -> str:
-        if self.tool_registry is None:
-            return "Error: no tool registry configured"
-        handler = self.tool_registry.get_handler(name)
+        # Check built-in handlers first
+        handler = self._builtin_handlers.get(name)
+        if handler is None:
+            if self.tool_registry is None:
+                return "Error: no tool registry configured"
+            handler = self.tool_registry.get_handler(name)
         if handler is None:
             return f"Error: unknown tool '{name}'"
         try:
