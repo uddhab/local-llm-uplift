@@ -151,7 +151,7 @@ def cmd_eval(args: argparse.Namespace) -> None:
         for case in all_cases:
             for mode in modes:
                 progress.update(task, description=f"[cyan]{case.id}[/cyan] / [yellow]{mode}[/yellow]")
-                result = runner._run_one(case, mode, skill_registry.list_skills())
+                result = runner.run_one(case, mode, skill_registry.list_skills())
                 results.append(result)
                 progress.advance(task)
 

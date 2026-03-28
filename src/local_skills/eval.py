@@ -53,11 +53,11 @@ class EvalRunner:
 
         for case in cases:
             for mode in modes:
-                result = self._run_one(case, mode, all_skills)
+                result = self.run_one(case, mode, all_skills)
                 results.append(result)
         return results
 
-    def _run_one(
+    def run_one(
         self,
         case: EvalCase,
         mode: EvalMode,
