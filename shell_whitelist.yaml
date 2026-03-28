@@ -1,0 +1,35 @@
+# Shell commands approved by user. Auto-managed by local-skills.
+whitelist:
+- basename
+- cat
+- cut
+- date
+- diff
+- dirname
+- echo
+- env
+- file
+- find
+- firefox
+- git
+- grep
+- head
+- ls
+- pactl
+- printenv
+- pwd
+- python
+- python3
+- realpath
+- seq
+- sort
+- stat
+- tail
+- tr
+- tree
+- uname
+- uniq
+- uv
+- wc
+- which
+- whoami

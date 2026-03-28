@@ -19,7 +19,8 @@ from local_skills.eval import (
     write_results,
 )
 from local_skills.registry import SkillRegistry, ToolRegistry
-from local_skills.runtime import ChatSession, SkillInjection
+from local_skills.runtime import ChatSession, ShellPolicyMode, SkillInjection
+from local_skills.shell_policy import ShellPolicy
 
 console = Console()
 
@@ -58,6 +59,14 @@ def cmd_chat(args: argparse.Namespace) -> None:
         if missing_tools:
             console.print(f"[yellow]Warning: skills reference missing tools: {', '.join(sorted(missing_tools))}[/yellow]")
 
+    # Shell policy
+    shell_policy_mode: ShellPolicyMode = getattr(args, "shell_policy", "prompt")
+    shell_policy = None
+    if shell_policy_mode == "prompt":
+        shell_policy = ShellPolicy.load(cfg.shell_whitelist_path)
+    if shell_policy_mode == "allow-all":
+        console.print("[yellow]⚠ Shell policy: all commands allowed without approval[/yellow]")
+
     inject: SkillInjection = getattr(args, "inject_skills", "full")
     session = ChatSession(
         client=client,
@@ -66,6 +75,9 @@ def cmd_chat(args: argparse.Namespace) -> None:
         skill_injection=inject,
         show_budget=getattr(args, "show_budget", False),
         auto_activate=getattr(args, "auto_activate", False),
+        shell_policy=shell_policy,
+        shell_policy_mode=shell_policy_mode,
+        shell_whitelist_path=cfg.shell_whitelist_path,
     )
     if active_skills:
         console.print(f"[green]Skills loaded: {', '.join(s.name for s in active_skills)}[/green]")
@@ -86,6 +98,21 @@ def cmd_tools_list(args: argparse.Namespace) -> None:
     for tool in tools:
         table.add_row(tool.name, tool.description)
     console.print(table)
+
+    if getattr(args, "show_whitelist", False):
+        policy = ShellPolicy.load(cfg.shell_whitelist_path)
+        console.print()
+        wl_table = Table(title="Shell Whitelist (auto-allowed)")
+        wl_table.add_column("Command", style="green")
+        for cmd in sorted(policy.whitelist):
+            wl_table.add_row(cmd)
+        console.print(wl_table)
+
+        bl_table = Table(title="Shell Blocklist (blocked by default)")
+        bl_table.add_column("Command", style="red")
+        for cmd in sorted(policy.blocklist):
+            bl_table.add_row(cmd)
+        console.print(bl_table)
 
 
 def cmd_skills_list(args: argparse.Namespace) -> None:
@@ -206,12 +233,25 @@ def main() -> None:
         dest="auto_activate",
         help="Auto-activate skills based on user message keywords (index mode only)",
     )
+    chat_parser.add_argument(
+        "--shell-policy",
+        choices=["prompt", "allow-all", "deny-all"],
+        default="prompt",
+        dest="shell_policy",
+        help="Shell command policy: prompt (whitelist/blocklist/ask), allow-all, deny-all",
+    )
     chat_parser.set_defaults(func=cmd_chat)
 
     # tools subcommand
     tools_parser = subparsers.add_parser("tools", help="Manage tools")
     tools_sub = tools_parser.add_subparsers(dest="tools_command")
     tools_list_parser = tools_sub.add_parser("list", help="List available tools")
+    tools_list_parser.add_argument(
+        "--show-whitelist",
+        action="store_true",
+        dest="show_whitelist",
+        help="Also show shell command whitelist and blocklist",
+    )
     tools_list_parser.set_defaults(func=cmd_tools_list)
 
     # skills subcommand

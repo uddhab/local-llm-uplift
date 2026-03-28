@@ -1,9 +1,11 @@
 import json
 import sys
+from pathlib import Path
 from typing import Any, Callable, Literal
 
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.prompt import Prompt
 
 from .builtins import (
     GET_TOOL_SCHEMA_DEFINITION,
@@ -14,6 +16,7 @@ from .builtins import (
 from .client import LMStudioClient
 from .models import Skill
 from .registry import ToolRegistry
+from .shell_policy import PolicyDecision, ShellPolicy
 from .tokens import estimate_messages_tokens, estimate_tools_tokens, format_budget
 
 console = Console()
@@ -22,11 +25,13 @@ MAX_TOOL_ROUNDS = 10
 BASE_SYSTEM_PROMPT = "You are a helpful assistant."
 
 SkillInjection = Literal["index", "full", "none"]
+ShellPolicyMode = Literal["prompt", "allow-all", "deny-all"]
 
 
 def build_system_prompt(
     skills: list[Skill],
     mode: SkillInjection = "full",
+    shell_policy: ShellPolicy | None = None,
 ) -> str:
     parts = [BASE_SYSTEM_PROMPT]
     if mode == "full":
@@ -38,6 +43,15 @@ def build_system_prompt(
         for skill in skills:
             lines.append(f"- {skill.name}: {skill.description}")
         parts.append("\n".join(lines))
+
+    if shell_policy is not None:
+        lines = ["\n## Shell Policy"]
+        lines.append("Shell commands are subject to user approval. Whitelisted commands run immediately.")
+        lines.append("Other commands will prompt the user. Some commands are blocked by default.")
+        lines.append(f"Whitelisted: {', '.join(sorted(shell_policy.whitelist))}")
+        lines.append("Prefer whitelisted commands when possible.")
+        parts.append("\n".join(lines))
+
     return "\n".join(parts)
 
 
@@ -52,12 +66,18 @@ class ChatSession:
         skill_injection: SkillInjection = "full",
         show_budget: bool = False,
         auto_activate: bool = False,
+        shell_policy: ShellPolicy | None = None,
+        shell_policy_mode: ShellPolicyMode = "prompt",
+        shell_whitelist_path: Path | None = None,
     ):
         self.client = client or LMStudioClient()
         self.tool_registry = tool_registry
         self.max_tool_rounds = max_tool_rounds
         self.show_budget = show_budget
         self.auto_activate = auto_activate and skill_injection == "index"
+        self.shell_policy = shell_policy
+        self.shell_policy_mode = shell_policy_mode
+        self.shell_whitelist_path = shell_whitelist_path
         self.messages: list[dict[str, Any]] = []
         self._builtin_handlers: dict[str, Callable[..., str]] = {}
         self._builtin_tools: list[dict[str, Any]] = []
@@ -68,7 +88,7 @@ class ChatSession:
 
         # Build system prompt from skills if provided, else use explicit prompt
         if skills:
-            prompt = build_system_prompt(skills, mode=skill_injection)
+            prompt = build_system_prompt(skills, mode=skill_injection, shell_policy=shell_policy)
             self._skills_map = {s.name: s for s in skills}
             if skill_injection == "index":
                 self._builtin_tools.append(LOAD_SKILL_DEFINITION)
@@ -165,6 +185,49 @@ class ChatSession:
         self.messages.append({"role": "assistant", "content": content})
         return content
 
+    def _check_shell_policy(self, command: list[str]) -> str | None:
+        """Check shell policy. Returns error string if denied, None if allowed."""
+        if self.shell_policy_mode == "allow-all":
+            return None
+        if self.shell_policy_mode == "deny-all":
+            return "Error: all shell commands are denied by policy"
+        if self.shell_policy is None:
+            return None
+
+        decision = self.shell_policy.check(command)
+        cmd_str = " ".join(command)
+
+        if decision == PolicyDecision.ALLOW:
+            return None
+
+        if decision == PolicyDecision.BLOCK:
+            console.print(f"\n[bold red]🚫 Blocked command:[/bold red] [yellow]{cmd_str}[/yellow] (in blocklist)")
+            choice = Prompt.ask(
+                "  [y] Allow once (will NOT be added to whitelist)  [n] Deny",
+                choices=["y", "n"],
+                default="n",
+            )
+            if choice == "y":
+                return None  # Allow once
+            return "Error: command blocked by policy"
+
+        # ASK — unknown command
+        console.print(f"\n[bold yellow]⚠ Model wants to run:[/bold yellow] [cyan]{cmd_str}[/cyan]")
+        choice = Prompt.ask(
+            "  [y] Allow once  [n] Deny  [a] Always allow",
+            choices=["y", "n", "a"],
+            default="n",
+        )
+        if choice == "n":
+            return "Error: command denied by user"
+        if choice == "a":
+            basename = Path(command[0]).name
+            self.shell_policy.add_to_whitelist(basename)
+            if self.shell_whitelist_path:
+                self.shell_policy.save(self.shell_whitelist_path)
+            console.print(f"  [green]Added '{basename}' to whitelist[/green]")
+        return None  # Allow (once or always)
+
     def _dispatch(self, call_id: str, name: str, arguments_json: str) -> str:
         # Check built-in handlers first
         handler = self._builtin_handlers.get(name)
@@ -178,6 +241,18 @@ class ChatSession:
             args = json.loads(arguments_json)
         except json.JSONDecodeError as e:
             return f"Error: could not parse tool arguments: {e}"
+
+        # Shell policy gate
+        if name == "shell" and "command" in args:
+            # Normalize: model may send command as string instead of list
+            cmd = args["command"]
+            if isinstance(cmd, str):
+                import shlex
+                args["command"] = shlex.split(cmd)
+            denial = self._check_shell_policy(args["command"])
+            if denial is not None:
+                return denial
+
         try:
             return handler(**args)
         except Exception as e:
