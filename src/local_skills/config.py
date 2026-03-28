@@ -4,25 +4,37 @@ from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
+def _find_project_root() -> Path:
+    """Walk up from this file to find the directory containing pyproject.toml."""
+    current = Path(__file__).resolve().parent
+    for parent in [current] + list(current.parents):
+        if (parent / "pyproject.toml").exists():
+            return parent
+    return Path.cwd()
+
+
+_PROJECT_ROOT = _find_project_root()
+
+
 class Config(BaseSettings):
     lmstudio_url: str = Field(
         default="http://localhost:1234/v1",
         validation_alias="LMSTUDIO_URL",
     )
     lmstudio_model: str = Field(
-        default="qwen3.5-9b",
+        default="qwen/qwen3.5-9b",
         validation_alias="LMSTUDIO_MODEL",
     )
     skills_dir: Path = Field(
-        default=Path("skills"),
+        default=_PROJECT_ROOT / "skills",
         validation_alias="SKILLS_DIR",
     )
     tools_dir: Path = Field(
-        default=Path("tools"),
+        default=_PROJECT_ROOT / "tools",
         validation_alias="TOOLS_DIR",
     )
     evals_dir: Path = Field(
-        default=Path("evals"),
+        default=_PROJECT_ROOT / "evals",
         validation_alias="EVALS_DIR",
     )
 
