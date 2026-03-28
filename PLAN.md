@@ -307,3 +307,90 @@ Optimized (index mode, 5 skills + 3 tools):
 ```
 
 **Key tradeoff:** eager injection guarantees the model has skill knowledge from turn 1. Deferred loading saves tokens but requires the model to recognize when it needs a skill and load it — or relies on the auto-activation heuristic (step 32).
+
+---
+
+## Phase 7: Shell Command Safety (Steps 34-38)
+
+### Context
+
+The shell tool currently executes any command the model requests. This is dangerous — a small model can hallucinate destructive commands (`rm -rf /`, `curl | bash`, etc.) and the user has no gate. We need a whitelist/blocklist system that:
+
+1. **Whitelist** — commands the user has pre-approved. Execute immediately, no prompt.
+2. **Blocklist** — known-dangerous commands. Can be allowed **once** on explicit user approval, but **never** added to the whitelist.
+3. **Unknown commands** — not in either list. Prompt the user: "Allow `<command>`? [y/n/always]". If "always", add to whitelist. If "y", allow once. If "n", reject.
+
+The whitelist is persistent (saved to disk) so approvals survive across sessions. The blocklist is a hardcoded default set that can be extended via config but not reduced.
+
+### Step 34 — `feat: add shell command policy module`
+- Create `src/local_skills/shell_policy.py`
+- `ShellPolicy` class with:
+  - `whitelist: set[str]` — allowed command basenames (e.g., `python`, `ls`, `cat`, `git`)
+  - `blocklist: set[str]` — dangerous commands (e.g., `rm`, `sudo`, `chmod`, `mkfs`, `dd`, `curl`, `wget`, `ssh`, `nc`)
+  - `check(command: list[str]) -> PolicyDecision` — returns `ALLOW`, `BLOCK`, or `ASK`
+  - Policy checks the **first element** (basename) of the command list
+- Default whitelist: `python`, `python3`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `echo`, `date`, `pwd`, `uname`
+- Default blocklist: `rm`, `rmdir`, `sudo`, `su`, `chmod`, `chown`, `mkfs`, `dd`, `curl`, `wget`, `ssh`, `nc`, `ncat`, `telnet`, `kill`, `killall`, `shutdown`, `reboot`, `mount`, `umount`, `fdisk`, `parted`
+- **Verify:** `ShellPolicy().check(["ls", "-la"])` → `ALLOW`, `ShellPolicy().check(["rm", "-rf", "/"])` → `BLOCK`, `ShellPolicy().check(["ffmpeg", "..."])` → `ASK`
+
+### Step 35 — `feat: add persistent whitelist storage`
+- Modify `src/local_skills/shell_policy.py`
+- `ShellPolicy.load(path: Path)` — loads whitelist from YAML file (merges with defaults)
+- `ShellPolicy.save(path: Path)` — writes current whitelist to YAML
+- Whitelist file location: `{project_root}/shell_whitelist.yaml`
+- Format:
+  ```yaml
+  # Shell commands approved by user. Auto-managed by local-skills.
+  whitelist:
+    - python
+    - ls
+    - git
+    - ffmpeg  # added by user approval
+  ```
+- Add `shell_whitelist_path` to `Config`
+- **Verify:** approve a command, restart, command still in whitelist
+
+### Step 36 — `feat: add interactive approval prompt to shell tool`
+- Modify `tools/shell.py` and `src/local_skills/runtime.py`
+- When `ShellPolicy.check()` returns `ASK`:
+  - Pause execution, print to console: `⚠ Model wants to run: <command>\n  [y] Allow once  [n] Deny  [a] Always allow`
+  - Wait for user input via `rich.prompt.Prompt` or `input()`
+  - `y` → execute once
+  - `n` → return "Command denied by user" as tool result
+  - `a` → add command basename to whitelist, save to disk, execute
+- When `ShellPolicy.check()` returns `BLOCK`:
+  - Print to console: `🚫 Blocked command: <command> (in blocklist)\n  [y] Allow once (will NOT be added to whitelist)  [n] Deny`
+  - `y` → execute once, do NOT add to whitelist
+  - `n` → return "Command blocked by policy" as tool result
+- Pass `ShellPolicy` instance through `ChatSession` → tool dispatch
+- **Verify:** model requests `ffmpeg` → user prompted → "a" → next time `ffmpeg` runs without prompt
+
+### Step 37 — `feat: add --shell-policy flag to CLI`
+- Modify `cli.py`
+- `--shell-policy` flag: `prompt` (default, use whitelist/blocklist/ask flow), `allow-all` (no restrictions, current behavior), `deny-all` (reject all shell commands)
+- `allow-all` mode prints a one-time warning: `⚠ Shell policy: all commands allowed without approval`
+- **Verify:** `python cli.py chat --shell-policy allow-all` runs without prompts, `--shell-policy deny-all` blocks everything
+
+### Step 38 — `feat: add shell policy info to skills list and system prompt`
+- Modify system prompt to inform the model about shell restrictions:
+  ```
+  ## Shell Policy
+  Shell commands are subject to user approval. Whitelisted commands run immediately.
+  Other commands will prompt the user. Some commands are blocked by default.
+  Whitelisted: python, ls, cat, git, ...
+  ```
+- This helps the model prefer whitelisted commands and avoid blocklisted ones
+- Add `--show-whitelist` option to `tools list` that prints current whitelist/blocklist
+- **Verify:** model prefers `python` over `bash -c "python ..."` because `python` is whitelisted
+
+---
+
+### Design Notes for Phase 7
+
+**Why basename-only checking:** Checking just the first element of the command array (e.g., `rm` from `["rm", "-rf", "/"]`) is simple and avoids the complexity of argument parsing. A user who whitelists `git` trusts all git subcommands. This matches how most users think about command safety.
+
+**Why blocklist allows "once":** Some legitimate workflows need a blocked command once (e.g., `curl` to fetch a dependency). Blocking permanently with no override would be frustrating. But these commands are too dangerous to auto-approve, so they can't be whitelisted.
+
+**Why not argument-level policies:** Argument patterns (e.g., "allow `rm` but only with `-i`") add significant complexity for marginal safety gain. The model can always construct equivalent commands through other means. Basename-level is the right tradeoff for a local tool.
+
+**Persistence format:** YAML over JSON because it supports comments (the user may hand-edit the whitelist). The file is human-readable and diffable.
