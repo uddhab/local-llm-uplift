@@ -3,10 +3,19 @@ import sys
 from pathlib import Path
 
 from rich.console import Console
+from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
 from local_skills.client import LMStudioClient
 from local_skills.config import Config
+from local_skills.eval import (
+    ALL_MODES,
+    EvalMode,
+    EvalRunner,
+    load_eval_cases,
+    print_comparison,
+    write_results,
+)
 from local_skills.registry import SkillRegistry, ToolRegistry
 from local_skills.runtime import ChatSession
 
@@ -37,7 +46,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
     else:
         active_skills = list(all_skills.values())
 
-    # Load tools — when skills are active, only include tools declared by those skills
+    # Load tools
     tool_registry = ToolRegistry(cfg.tools_dir)
     tool_registry.discover()
 
@@ -90,6 +99,67 @@ def cmd_skills_list(args: argparse.Namespace) -> None:
     console.print(table)
 
 
+def cmd_eval(args: argparse.Namespace) -> None:
+    cfg = Config()
+
+    # Parse modes
+    if args.modes:
+        raw_modes = [m.strip() for m in args.modes.split(",")]
+        invalid = [m for m in raw_modes if m not in ALL_MODES]
+        if invalid:
+            console.print(f"[red]Invalid modes: {', '.join(invalid)}. Choose from: {', '.join(ALL_MODES)}[/red]")
+            sys.exit(1)
+        modes: list[EvalMode] = raw_modes  # type: ignore[assignment]
+    else:
+        modes = list(ALL_MODES)
+
+    # Load eval cases
+    all_cases = load_eval_cases(cfg.evals_dir / "baseline")
+    if args.cases:
+        wanted = {c.strip() for c in args.cases.split(",")}
+        all_cases = [c for c in all_cases if c.id in wanted]
+        if not all_cases:
+            console.print(f"[red]No cases matched: {args.cases}[/red]")
+            sys.exit(1)
+
+    # Set up registries
+    client = LMStudioClient(
+        base_url=args.url or None,
+        model=args.model or None,
+    )
+    tool_registry = ToolRegistry(cfg.tools_dir)
+    tool_registry.discover()
+    skill_registry = SkillRegistry(cfg.skills_dir)
+    skill_registry.discover()
+
+    runner = EvalRunner(
+        client=client,
+        tool_registry=tool_registry,
+        skill_registry=skill_registry,
+    )
+
+    total = len(all_cases) * len(modes)
+    results = []
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        TimeElapsedColumn(),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Running evaluations...", total=total)
+        for case in all_cases:
+            for mode in modes:
+                progress.update(task, description=f"[cyan]{case.id}[/cyan] / [yellow]{mode}[/yellow]")
+                result = runner._run_one(case, mode, skill_registry.list_skills())
+                results.append(result)
+                progress.advance(task)
+
+    print_comparison(results, modes)
+    out_path = write_results(results, cfg.evals_dir / "results")
+    console.print(f"\nResults saved to [bold]{out_path}[/bold]")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="local-skills",
@@ -118,6 +188,20 @@ def main() -> None:
     skills_sub = skills_parser.add_subparsers(dest="skills_command")
     skills_list_parser = skills_sub.add_parser("list", help="List available skills")
     skills_list_parser.set_defaults(func=cmd_skills_list)
+
+    # eval subcommand
+    eval_parser = subparsers.add_parser("eval", help="Run evaluations")
+    eval_parser.add_argument("--model", help="Model name override")
+    eval_parser.add_argument("--url", help="LMStudio base URL override")
+    eval_parser.add_argument(
+        "--modes",
+        help=f"Comma-separated modes to run (default: all). Options: {', '.join(ALL_MODES)}",
+    )
+    eval_parser.add_argument(
+        "--cases",
+        help="Comma-separated case IDs to run (default: all)",
+    )
+    eval_parser.set_defaults(func=cmd_eval)
 
     args = parser.parse_args()
     if not hasattr(args, "func"):
