@@ -1,4 +1,5 @@
 import json
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -76,8 +77,11 @@ class EvalRunner:
         response = session.send(case.prompt)
         duration = time.monotonic() - start
 
+        # Strip number formatting (commas, spaces) so "132,678" matches "132678"
+        normalized = re.sub(r"[,\s]", "", response.lower())
         matched = [
-            kw for kw in case.expected_keywords if kw.lower() in response.lower()
+            kw for kw in case.expected_keywords
+            if re.sub(r"[,\s]", "", kw.lower()) in normalized
         ]
         passed = len(matched) == len(case.expected_keywords)
 
