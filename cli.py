@@ -1,6 +1,5 @@
 import argparse
 import sys
-from pathlib import Path
 
 from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
@@ -68,6 +67,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
         console.print("[yellow]⚠ Shell policy: all commands allowed without approval[/yellow]")
 
     inject: SkillInjection = getattr(args, "inject_skills", "full")
+    mcp_servers = getattr(args, "mcp_servers", None)
     session = ChatSession(
         client=client,
         tool_registry=tool_registry,
@@ -78,9 +78,12 @@ def cmd_chat(args: argparse.Namespace) -> None:
         shell_policy=shell_policy,
         shell_policy_mode=shell_policy_mode,
         shell_whitelist_path=cfg.shell_whitelist_path,
+        mcp_servers=mcp_servers,
     )
     if active_skills:
         console.print(f"[green]Skills loaded: {', '.join(s.name for s in active_skills)}[/green]")
+    if mcp_servers:
+        console.print(f"[cyan]MCP servers: {', '.join(mcp_servers)}[/cyan]")
     session.run_interactive()
 
 
@@ -239,6 +242,12 @@ def main() -> None:
         default="prompt",
         dest="shell_policy",
         help="Shell command policy: prompt (whitelist/blocklist/ask), allow-all, deny-all",
+    )
+    chat_parser.add_argument(
+        "--mcp",
+        action="append",
+        dest="mcp_servers",
+        help="Pass MCP server references (e.g. playwright, fetch, or raw JSON)",
     )
     chat_parser.set_defaults(func=cmd_chat)
 

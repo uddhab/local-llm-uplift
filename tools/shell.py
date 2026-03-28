@@ -23,10 +23,7 @@ TOOL_DEFINITION = {
 MAX_OUTPUT_BYTES = 10 * 1024  # 10 KB
 
 
-def handler(command: list[str] | str, timeout: int = 30) -> str:
-    if isinstance(command, str):
-        import shlex
-        command = shlex.split(command)
+def handler(command: list[str], timeout: int = 30) -> str:
     if not command:
         return "Error: command must be a non-empty list"
     try:
