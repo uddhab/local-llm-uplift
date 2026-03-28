@@ -205,3 +205,105 @@ Issues identified during code review (see `REVIEW.md`). Each step is one fix, on
 - Strip commas/formatting from response before matching, or use regex word boundaries
 - Also strip commas from expected keywords check so `132,678` matches `132678`
 - **Verify:** `calc_basic_arithmetic` passes when model responds with `132,678`
+
+---
+
+## Phase 6: Prompt Size Optimization (Steps 28-33)
+
+### Context
+
+Claude Code uses a **deferred loading** pattern: skills and tools are listed by name+description in the system prompt, but their full content/schema is only loaded when actually needed. This keeps the system prompt small and leaves more context for the conversation.
+
+With a 9B model at 135K context, this matters even more than for Claude — every token in the system prompt is a token unavailable for reasoning. Current approach dumps all skill content (~2K tokens each) and all tool schemas upfront. With 5 skills that's ~10K tokens of instructions the model may never use.
+
+**Three optimizations, inspired by Claude Code's architecture:**
+1. **Skill index** — system prompt lists skills as name+description only, full content injected on demand via a built-in `load_skill` tool
+2. **Deferred tool schemas** — tool schemas registered with the API only when the model requests them or when a loaded skill declares them as dependencies
+3. **Token budget tracking** — measure and report how much of the context is consumed by system prompt vs. conversation
+
+### Step 28 — `feat: add skill index mode to system prompt`
+- Modify `src/local_skills/runtime.py`
+- New `build_system_prompt` mode: `index` (default) vs `full` (current behavior)
+- In index mode, system prompt contains:
+  ```
+  You are a helpful assistant.
+
+  ## Available Skills
+  Use the `load_skill` tool to activate a skill before using its approach.
+  - python_debugging: Expert Python debugging and traceback analysis
+  - code_review: Systematic code review checklist
+  ```
+- Add `--inject-skills` flag to CLI: `index` (new default), `full` (old behavior), `none`
+- **Verify:** system prompt in index mode is ~200 tokens vs ~2K+ in full mode
+
+### Step 29 — `feat: add load_skill built-in tool`
+- Create `src/local_skills/builtins.py` for built-in tools that aren't in the `tools/` directory
+- `load_skill` tool: takes `name: str`, returns the skill's full markdown content
+- Modify `ChatSession` to register `load_skill` alongside filesystem tools
+- When invoked, also injects the skill content as a system message so the model keeps it in context for the rest of the conversation
+- **Verify:** chat → model decides to load a skill → skill content appears in conversation → model follows the skill's approach
+
+### Step 30 — `feat: add deferred tool schema registration`
+- Modify `src/local_skills/runtime.py` and `registry.py`
+- New method `ToolRegistry.get_openai_tools_deferred()` — returns only name+description (no parameter schema)
+- New method `ToolRegistry.get_openai_tool_full(name)` — returns complete schema for one tool
+- Add `get_tool_schema` built-in tool that returns the full schema for a named tool
+- When a skill is loaded (step 29), automatically register its declared tools with full schemas
+- Tools without a loaded skill remain deferred (name+description only in system prompt)
+- **Verify:** `get_openai_tools_deferred()` returns smaller payloads; loading a skill registers its tools
+
+### Step 31 — `feat: add token budget tracking`
+- Create `src/local_skills/tokens.py`
+- Simple token estimator: `estimate_tokens(text) -> int` using `len(text) // 4` (rough but free, no tokenizer dependency)
+- Modify `ChatSession` to track: system prompt tokens, conversation tokens, tool schema tokens
+- Add `--show-budget` flag to CLI that prints token breakdown after each turn:
+  ```
+  [budget] system: 180 | tools: 420 | conversation: 3,200 | remaining: ~131,200
+  ```
+- **Verify:** token counts printed and roughly match expectations
+
+### Step 32 — `feat: add smart skill activation heuristic`
+- Modify `src/local_skills/runtime.py`
+- Before sending to the model, check if user message matches any skill's description keywords
+- If strong match (>50% keyword overlap with skill description), auto-load the skill
+- This gives the model skill knowledge without requiring it to call `load_skill` itself (small models may not reliably use meta-tools)
+- Configurable via `--auto-activate-skills` flag (default on)
+- **Verify:** asking a debugging question auto-loads `python_debugging` without the model calling `load_skill`
+
+### Step 33 — `feat: add eval mode for deferred vs full prompt comparison`
+- Add two new eval modes: `deferred` (index + load_skill + deferred tools) and `eager` (current full mode)
+- Rename existing modes: `bare` stays, `context` → `eager_context`, `tools` → `eager_tools`, `full` → `eager_full`
+- New modes: `deferred_context`, `deferred_tools`, `deferred_full`
+- This measures: does deferred loading hurt quality? How much does it save on prompt size?
+- Update `cli.py` eval subcommand to accept new mode names, keep old names as aliases
+- **Verify:** `python cli.py eval --modes eager_full,deferred_full` runs and shows comparison
+
+---
+
+### Design Notes for Phase 6
+
+**Why this order:**
+- Step 28-29 are the core: skill index + load tool. Minimal changes, big token savings.
+- Step 30 extends the pattern to tool schemas. Depends on 29 (skill loading triggers tool registration).
+- Step 31 is observability — need it to actually measure whether optimizations help.
+- Step 32 is a UX optimization for small models that may not reliably use meta-tools.
+- Step 33 closes the loop with measurable comparison.
+
+**Risk: small models and meta-tools.** A 9B model may struggle with the concept "call `load_skill` to get instructions before answering." Step 32 mitigates this with auto-activation. Step 33 measures whether deferred loading actually helps or hurts for this model size.
+
+**Token math (current vs. optimized):**
+```
+Current (full injection, 5 skills + 3 tools):
+  System prompt:  ~200 tokens (base) + ~10,000 tokens (5 skills × 2K) = ~10,200
+  Tool schemas:   ~500 tokens (3 tools × ~170 each)
+  Total overhead: ~10,700 tokens
+
+Optimized (index mode, 5 skills + 3 tools):
+  System prompt:  ~200 tokens (base) + ~150 tokens (skill index) = ~350
+  Tool schemas:   ~100 tokens (load_skill + get_tool_schema only)
+  Total overhead: ~450 tokens (24× reduction)
+
+  After loading 1 skill on demand: ~450 + 2,000 + ~170 = ~2,620 tokens
+```
+
+**Key tradeoff:** eager injection guarantees the model has skill knowledge from turn 1. Deferred loading saves tokens but requires the model to recognize when it needs a skill and load it — or relies on the auto-activation heuristic (step 32).
