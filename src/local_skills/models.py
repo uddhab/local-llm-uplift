@@ -41,3 +41,4 @@ class EvalResult(BaseModel):
     duration_seconds: float
     passed: bool
     matched_keywords: list[str] = []
+    expected_keywords: list[str] = []

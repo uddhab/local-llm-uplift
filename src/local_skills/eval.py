@@ -88,6 +88,7 @@ class EvalRunner:
             duration_seconds=round(duration, 2),
             passed=passed,
             matched_keywords=matched,
+            expected_keywords=case.expected_keywords,
         )
 
 
@@ -121,8 +122,8 @@ def print_comparison(results: list[EvalResult], modes: list[EvalMode]) -> None:
                 row.append(f"[green]PASS[/green] ({r.duration_seconds:.1f}s)")
             else:
                 matched = len(r.matched_keywords)
-                total = matched + (len(r.matched_keywords) - matched)
-                row.append(f"[red]FAIL[/red] ({r.duration_seconds:.1f}s)")
+                expected = len(r.expected_keywords)
+                row.append(f"[red]FAIL {matched}/{expected}[/red] ({r.duration_seconds:.1f}s)")
         table.add_row(*row)
 
     console.print(table)
